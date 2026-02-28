@@ -6,48 +6,63 @@ Diagnostic and testing features for Zelara development and device communication 
 
 ## Features
 
-### Image Inversion Test
-- Tests full round-trip image processing pipeline
-- Mobile captures/sends image → Desktop processes → Mobile receives result
-- Validates WebSocket communication and base64 encoding
+### Image Inversion Test (Camera-Based)
+- Tests full round-trip image processing pipeline using a **real camera photo**
+- Mobile takes photo → sends to Desktop → Desktop inverts colors → result appears on **both** devices
+- Validates WebSocket communication, base64 encoding, and Tauri event delivery
 
 ### Connection Diagnostics
 - WebSocket connection status
-- Latency measurements
+- Linked device count (auto-updates via Tauri events)
 - Token validation testing
 
 ## Architecture
 
-- Mobile: React Native components
-- Desktop: Tauri + React components
-- Communication: WebSocket via DeviceLinkingService
+- Mobile: React Native components (`react-native-vision-camera` for capture, `react-native-fs` for base64 read)
+- Desktop: Tauri + React components (listens to Tauri events for real-time updates)
+- Communication: WebSocket via `DeviceLinkingService` (request/response) + Tauri events (server → UI push)
 
 ## Usage
 
 ### Mobile App
 
 1. Navigate to **Testing Module** from home screen
-2. Check connection status (must be linked to Desktop first)
-3. Click **Run Image Inversion Test**
-4. View original and inverted images in modal
+2. Check connection status (must be linked to Desktop first — scan QR in Device Pairing)
+3. Tap **Take Photo** and capture any image with the camera
+4. Tap **Run Image Inversion Test** — sends the photo to Desktop
+5. View original and color-inverted images side-by-side in the result modal
 
 ### Desktop App
 
-1. Testing panel shows WebSocket server status
-2. Displays connected device count
-3. Shows test log with timestamps
-4. All tests are initiated from mobile devices
+1. Generate QR code in Device Pairing — server starts automatically
+2. Once mobile scans and links, the Testing panel's device count updates instantly (no refresh needed)
+3. When mobile sends an image inversion test, the original and inverted images appear in the **Last Inversion Test** section
+4. The test log records timestamps and device addresses for each event
+
+## Tauri Event Channels
+
+The Desktop frontend listens for two Tauri events emitted by `device_linking.rs`:
+
+| Event | Payload | When |
+|-------|---------|------|
+| `device-linked` | `{ id, name, platform }` | A mobile device successfully pairs via QR |
+| `image-inversion-result` | `{ original, inverted, device, timestamp }` | Desktop finishes an `image_inversion_test` task |
+
+Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked`.
+Only `TestingPanel.tsx` subscribes to `image-inversion-result`.
 
 ## Technical Details
 
 ### Image Inversion Flow
 
-1. Mobile: `TestingScreen` calls `DeviceLinkingService.sendImageInversionTest(base64Image)`
-2. Service sends WebSocket message with task type `image_inversion_test`
-3. Desktop: `device_linking.rs` receives message, calls `invert_image()`
-4. Desktop: Uses `image` crate to decode, invert, re-encode
-5. Desktop: Sends response with inverted base64 image
-6. Mobile: Receives response, displays in modal
+1. Mobile: `TestingScreen` calls `takePhoto()` → camera captures photo → file path stored
+2. Mobile: `RNFS.readFile(path, 'base64')` converts photo to base64 string
+3. Mobile: `DeviceLinkingService.sendImageInversionTest(base64Image)` sends WebSocket task
+4. Desktop Rust: `device_linking.rs` receives `image_inversion_test` task, calls `invert_image()`
+5. Desktop Rust: `image` crate decodes base64 → inverts pixel colors → re-encodes to PNG
+6. Desktop Rust: Emits `image-inversion-result` Tauri event → **Desktop React UI updates instantly**
+7. Desktop Rust: Sends WebSocket response with `invertedImage` back to mobile
+8. Mobile: Receives response, displays original + inverted side-by-side in modal
 
 ### WebSocket Protocol
 
