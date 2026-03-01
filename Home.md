@@ -6,6 +6,17 @@ Diagnostic and testing features for Zelara development and device communication 
 
 ## Features
 
+### Desktop Clock
+- Desktop testing panel shows the current device time, updating every second
+- Visible immediately — no mobile connection required
+- Verifies the desktop UI is rendering and reacting to state changes
+
+### Live Counter (Mobile → Desktop)
+- While mobile is connected to Desktop, an auto-incrementing counter ticks every second on mobile
+- Each value is sent via WebSocket and displayed on the Desktop testing panel in real time
+- Resets to 0 when the connection drops or is not yet established
+- Together with the clock, proves both the WebSocket link and the desktop UI are live
+
 ### Image Inversion Test (Camera-Based)
 - Tests full round-trip image processing pipeline using a **real camera photo**
 - Mobile takes photo → sends to Desktop → Desktop inverts colors → result appears on **both** devices
@@ -41,15 +52,16 @@ Diagnostic and testing features for Zelara development and device communication 
 
 ## Tauri Event Channels
 
-The Desktop frontend listens for two Tauri events emitted by `device_linking.rs`:
+The Desktop frontend listens for Tauri events emitted by `device_linking.rs`:
 
 | Event | Payload | When |
 |-------|---------|------|
 | `device-linked` | `{ id, name, platform }` | A mobile device successfully pairs via QR |
 | `image-inversion-result` | `{ original, inverted, device, timestamp }` | Desktop finishes an `image_inversion_test` task |
+| `counter-update` | `{ value: number }` | Every second while mobile counter is running |
 
 Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked`.
-Only `TestingPanel.tsx` subscribes to `image-inversion-result`.
+Only `TestingPanel.tsx` subscribes to `image-inversion-result` and `counter-update`.
 
 ## Technical Details
 
@@ -88,6 +100,38 @@ Only `TestingPanel.tsx` subscribes to `image-inversion-result`.
     "message": "Image inverted successfully"
   },
   "timestamp": "2025-01-15T12:00:01Z"
+}
+```
+
+### Counter Flow
+
+1. Mobile: `isConnected` state becomes `true` after pairing
+2. Mobile: `useEffect` on `isConnected` starts a `setInterval` (1 second)
+3. Mobile: Each tick increments `counterRef.current`, updates display state, calls `DeviceLinkingService.sendCounterUpdate(value)` (fire-and-forget — errors are swallowed silently)
+4. Desktop Rust: Receives `counter_update` task, emits `counter-update` Tauri event with `{ value }`
+5. Desktop React: `listen('counter-update', ...)` updates `counter` state → display re-renders
+6. Mobile: When `isConnected` becomes `false`, effect cleanup clears the interval and resets counter to 0
+
+**WebSocket message (Mobile → Desktop):**
+```json
+{
+  "taskId": "task_1234567890_abc123",
+  "taskType": "counter_update",
+  "payload": {
+    "value": 42,
+    "token": "pairing_token"
+  },
+  "timestamp": "2025-01-15T12:00:00Z"
+}
+```
+
+**WebSocket response (Desktop → Mobile):**
+```json
+{
+  "taskId": "task_1234567890_abc123",
+  "success": true,
+  "result": { "received": 42 },
+  "timestamp": "2025-01-15T12:00:00Z"
 }
 ```
 
@@ -171,8 +215,8 @@ async sendEchoTest(message: string): Promise<any> {
 
 ## Future Enhancements
 
+- [ ] Network latency measurements (round-trip time for counter packets)
 - [ ] Performance benchmarking tests
-- [ ] Network latency measurements
 - [ ] Battery usage monitoring
 - [ ] Memory leak detection
 - [ ] Automated test suite
