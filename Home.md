@@ -56,7 +56,7 @@ The Desktop frontend listens for Tauri events emitted by `device_linking.rs`:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `device-linked` | `{ id, name, platform }` | A mobile device successfully pairs via QR |
+| `device-linked` | `{ id, name, platform }` | A mobile device completes handshake after QR scan |
 | `image-inversion-result` | `{ original, inverted, device, timestamp }` | Desktop finishes an `image_inversion_test` task |
 | `counter-update` | `{ value: number }` | Every second while mobile counter is running |
 
@@ -64,6 +64,40 @@ Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked`.
 Only `TestingPanel.tsx` subscribes to `image-inversion-result` and `counter-update`.
 
 ## Technical Details
+
+### Handshake Flow
+
+The handshake is the first message sent from mobile immediately after the WebSocket connection is established. It is the mechanism that triggers device registration on the Desktop and fires the `device-linked` Tauri event — ensuring the Desktop UI updates the moment the user scans the QR code, not later when counter or image tasks begin.
+
+1. Mobile: `DevicePairingScreen` calls `DeviceLinkingService.connect()` → `ws.onopen` fires
+2. Mobile: `DeviceLinkingService.sendHandshake()` sends the `handshake` task with the pairing token
+3. Desktop Rust: receives the message → verifies token → registers device → emits `device-linked` event → returns `{ "message": "Handshake successful" }`
+4. Desktop React: `device-linked` event fires → `DevicePairing.tsx` updates device list, `TestingPanel.tsx` increments count + logs, `App.tsx` shows toast notification
+5. Mobile: `sendHandshake()` promise resolves → "Device Linked!" alert shown
+
+**WebSocket message (Mobile → Desktop):**
+```json
+{
+  "taskId": "task_1234567890_abc123",
+  "taskType": "handshake",
+  "payload": {
+    "token": "pairing_token"
+  },
+  "timestamp": "2026-03-01T12:00:00Z"
+}
+```
+
+**WebSocket response (Desktop → Mobile):**
+```json
+{
+  "taskId": "task_1234567890_abc123",
+  "success": true,
+  "result": { "message": "Handshake successful" },
+  "timestamp": "2026-03-01T12:00:00Z"
+}
+```
+
+---
 
 ### Image Inversion Flow
 
