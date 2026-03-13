@@ -56,24 +56,32 @@ The Desktop frontend listens for Tauri events emitted by `device_linking.rs`:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `device-linked` | `{ id, name, platform }` | A mobile device completes handshake after QR scan |
+| `device-linked` | `{ id, name, platform }` | A **new** mobile device completes handshake after QR scan |
+| `device-disconnected` | `{ id: string }` | A mobile device disconnects (clean close or network drop) |
 | `image-inversion-result` | `{ original, inverted, device, timestamp }` | Desktop finishes an `image_inversion_test` task |
 | `counter-update` | `{ value: number }` | Every second while mobile counter is running |
 
-Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked`.
+Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked` and `device-disconnected`.
 Only `TestingPanel.tsx` subscribes to `image-inversion-result` and `counter-update`.
+
+> Note: `device-linked` is only emitted for **genuinely new** device IDs. If a known device reconnects after a network drop, the entry is updated in-place and no event is fired (device count does not change).
 
 ## Technical Details
 
 ### Handshake Flow
 
-The handshake is the first message sent from mobile immediately after the WebSocket connection is established. It is the mechanism that triggers device registration on the Desktop and fires the `device-linked` Tauri event — ensuring the Desktop UI updates the moment the user scans the QR code, not later when counter or image tasks begin.
+The handshake is the first message sent from mobile immediately after the WebSocket connection is established. It triggers device registration on the Desktop and fires the `device-linked` Tauri event — ensuring the Desktop UI updates the moment the user scans the QR code, not later when counter or image tasks begin.
+
+The handshake also carries a stable `device_id` (UUID persisted in AsyncStorage) so the Desktop can deduplicate reconnects — if the same device reconnects after a network drop, the entry is updated in-place instead of creating a new one.
 
 1. Mobile: `DevicePairingScreen` calls `DeviceLinkingService.connect()` → `ws.onopen` fires
-2. Mobile: `DeviceLinkingService.sendHandshake()` sends the `handshake` task with the pairing token
-3. Desktop Rust: receives the message → verifies token → registers device → emits `device-linked` event → returns `{ "message": "Handshake successful" }`
-4. Desktop React: `device-linked` event fires → `DevicePairing.tsx` updates device list, `TestingPanel.tsx` increments count + logs, `App.tsx` shows toast notification
-5. Mobile: `sendHandshake()` promise resolves → "Device Linked!" alert shown
+2. Mobile: `DeviceLinkingService.sendHandshake()` sends `handshake` with token **and** `device_id`
+3. Desktop Rust: verifies token → checks if `device_id` already known:
+   - **New device**: adds to `linked_devices`, emits `device-linked`
+   - **Known device (reconnect)**: updates name in-place, no event emitted
+4. Desktop Rust: returns `{ "message": "Handshake successful" }`
+5. Desktop React: `device-linked` fires (first pair only) → `DevicePairing.tsx` updates list, `TestingPanel.tsx` increments count + logs, `App.tsx` shows toast
+6. Mobile: `sendHandshake()` resolves → "Device Linked!" alert shown
 
 **WebSocket message (Mobile → Desktop):**
 ```json
@@ -81,7 +89,8 @@ The handshake is the first message sent from mobile immediately after the WebSoc
   "taskId": "task_1234567890_abc123",
   "taskType": "handshake",
   "payload": {
-    "token": "pairing_token"
+    "token": "pairing_token",
+    "device_id": "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
   },
   "timestamp": "2026-03-01T12:00:00Z"
 }
@@ -96,6 +105,18 @@ The handshake is the first message sent from mobile immediately after the WebSoc
   "timestamp": "2026-03-01T12:00:00Z"
 }
 ```
+
+### Disconnect & Auto-Reconnect Flow
+
+When a connection drops (network loss, airplane mode, app backgrounded):
+
+1. Desktop Rust: WebSocket loop exits on `Message::Close` or read error → `retain()` removes device from `linked_devices` → emits `device-disconnected` event
+2. Desktop React: `device-disconnected` → `TestingPanel.tsx` decrements device count + logs entry
+3. Mobile: `ws.onclose` or `ws.onerror` fires → `connected = false`, `connection = null` → `notifyConnectionChange(false)` → `scheduleReconnect()`
+4. Mobile `scheduleReconnect()`: waits 2 s (then 4 s, 8 s … max 30 s), retries `connect()` + `sendHandshake()` using stored credentials
+5. On success: `reconnectAttempt` resets to 0, `notifyConnectionChange(true)` → UI shows connected again
+
+`DeviceLinkingService.disconnect()` (explicit user action) cancels any pending reconnect timer and clears stored credentials — preventing auto-reconnect after an intentional disconnect.
 
 ---
 
@@ -136,6 +157,20 @@ The handshake is the first message sent from mobile immediately after the WebSoc
   "timestamp": "2025-01-15T12:00:01Z"
 }
 ```
+
+### BLE Discovery — Phase 3 Preview
+
+**No Bluetooth code is used in the current implementation.** The "BLE Discovery — Phase 3 Preview" section in the Testing Module is a **visual simulation only**. It shows an animated packet travelling from a Desktop node to a Mobile node to illustrate what Phase 3 will do.
+
+**Current (Phase 1)**: Devices link via QR code scan. The animation is visible only after QR pairing succeeds.
+
+**Phase 3 goal**: Desktop will advertise its IP and port over Bluetooth Low Energy. Mobile will scan for Zelara BLE advertisements and auto-connect — no QR code scan needed.
+
+The animation intentionally shows the Desktop's real local IP (read via `get_local_ips` Tauri command) to make the future behaviour concrete, even though no BLE stack is active yet.
+
+See [Device-Linking-Offline-Revision](../../wikis/Device-Linking-Offline-Revision) for the BLE implementation roadmap.
+
+---
 
 ### Counter Flow
 
