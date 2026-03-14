@@ -56,10 +56,11 @@ The Desktop frontend listens for Tauri events emitted by `device_linking.rs`:
 
 | Event | Payload | When |
 |-------|---------|------|
-| `device-linked` | `{ id, name, platform }` | A **new** mobile device completes handshake after QR scan |
-| `device-disconnected` | `{ id: string }` | A mobile device disconnects (clean close or network drop) |
+| `device-linked` | `{ id, name, platform, discovery_method }` | A **new** mobile device completes handshake (`discovery_method`: `"ble"` or `"qr"`) |
+| `device-disconnected` | `{ id: string, discovery_method: string }` | A mobile device disconnects (clean close or network drop) |
 | `image-inversion-result` | `{ original, inverted, device, timestamp }` | Desktop finishes an `image_inversion_test` task |
 | `counter-update` | `{ value: number }` | Every second while mobile counter is running |
+| `ble-status-changed` | `{ status: "advertising" \| "idle" \| "notSupported" \| "error", ip?, port?, message? }` | BLE advertising state changes (start, stop, error) |
 
 Both `DevicePairing.tsx` and `TestingPanel.tsx` subscribe to `device-linked` and `device-disconnected`.
 Only `TestingPanel.tsx` subscribes to `image-inversion-result` and `counter-update`.
@@ -90,11 +91,14 @@ The handshake also carries a stable `device_id` (UUID persisted in AsyncStorage)
   "taskType": "handshake",
   "payload": {
     "token": "pairing_token",
-    "device_id": "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
+    "device_id": "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx",
+    "discovery_method": "qr"
   },
   "timestamp": "2026-03-01T12:00:00Z"
 }
 ```
+
+`discovery_method` is `"ble"` when Mobile connected via BLE auto-discovery, `"qr"` (default) when via QR scan. BLE connections skip token validation (proximity = trust); the session is flagged as trusted for its entire duration.
 
 **WebSocket response (Desktop → Mobile):**
 ```json
@@ -158,17 +162,23 @@ When a connection drops (network loss, airplane mode, app backgrounded):
 }
 ```
 
-### BLE Discovery — Phase 3 Preview
+### BLE Auto-Discovery
 
-**No Bluetooth code is used in the current implementation.** The "BLE Discovery — Phase 3 Preview" section in the Testing Module is a **visual simulation only**. It shows an animated packet travelling from a Desktop node to a Mobile node to illustrate what Phase 3 will do.
+Desktop advertises its IP and port over Bluetooth Low Energy. Mobile scans for Zelara BLE advertisements and auto-connects — no QR code scan needed. QR pairing remains a fallback.
 
-**Current (Phase 1)**: Devices link via QR code scan. The animation is visible only after QR pairing succeeds.
+**When BLE is available**, the animation in the Testing Panel shows a live packet travelling from the Desktop node to the Mobile node whenever a device is connected via BLE. When no BLE connection is active (QR-only or BLE unavailable), the animation is hidden.
 
-**Phase 3 goal**: Desktop will advertise its IP and port over Bluetooth Low Energy. Mobile will scan for Zelara BLE advertisements and auto-connect — no QR code scan needed.
+**Discovery method tracking**: Each connected device carries a `discovery_method` field (`"ble"` or `"qr"`). The animation activates only for BLE-discovered connections.
 
-The animation intentionally shows the Desktop's real local IP (read via `get_local_ips` Tauri command) to make the future behaviour concrete, even though no BLE stack is active yet.
+**BLE status badge**: The panel shows one of:
+- **BLE Advertising** (green) — Desktop is broadcasting its IP over BLE
+- **BLE Idle** (gray) — BLE supported but not currently advertising
+- **BLE Not Supported** (gray) — No BLE adapter present
+- **BLE Error** (red) — BLE available but failed to start; message shown
 
-See [Device-Linking-Offline-Revision](../../wikis/Device-Linking-Offline-Revision) for the BLE implementation roadmap.
+**Platform support**: Windows (WinRT `BluetoothLEAdvertisementPublisher`). macOS/Linux return "Not Supported" (pluggable via `#[cfg]` in future).
+
+See [Device-Linking Architecture](../../../wikis/Device-Linking) for the BLE protocol spec.
 
 ---
 
